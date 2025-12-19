@@ -1,5 +1,4 @@
 import argparse
-import glob
 import os
 import shutil
 import cv2
@@ -11,12 +10,6 @@ from Warp.Codes.dataset import SceneDataset
 from Warp.Codes.network import Network as Wnet, build_output_model as wout_model
 from Warp.Codes.cross_and_swin import ResNet50Encoder
 from Composition.Codes.network import Network as Cnet, build_model as cout_model
-from torchvision.models.swin_transformer import swin_t, Swin_T_Weights
-# last_path = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardir))
-# MODEL_DIR = os.path.join(last_path, 'model')
-WARP_CKPT_PATH = r'D:\UDIS2\Warp\stiched_model\epoch400_model.pth'
-COMPOSE_CKPT_PATH = r'D:\UDIS2\Composition\model\epoch050_model.pth'
-SIM_CKPT_PATH = r"D:\UDIS2\sim_model_para\epoch600_model.pth"
 
 def find_best_pairs_greedy(sim_matrix, threshold):
     """
@@ -218,7 +211,7 @@ class UDIS2_multi_stitching:
         self.warp_net = self._load_warp_model(warp_model_path)
         self.comp_net = self._load_comp_model(comp_model_path)
 
-        self.feature_encoder.eval() # 預設推理模式
+        self.feature_encoder.eval() 
         self.warp_net.eval()
         self.comp_net.eval()
 
@@ -237,7 +230,6 @@ class UDIS2_multi_stitching:
         return model
 def process_scene(processed_dir, batch_value, cross_attention_module, encoder, wnet, cnet, scene_num, threshold=0.7):
     # 初始化：清空半處理資料夾
-    print(f"batch_value.shape = {batch_value.shape}")
     first_round = True
     round_idx = 0
     masks = None
@@ -394,7 +386,10 @@ def process_scene(processed_dir, batch_value, cross_attention_module, encoder, w
         # break
     
 
-def prepare_folders(semi_processed_path, scene_path):
+def prepare_folders():
+    root_path = args.root_path
+    scene_path = args.test_path
+    semi_processed_path = os.path.join(root_path, 'semi-processed')
     os.makedirs(semi_processed_path, exist_ok=True)
     sub_scenes = [d for d in os.listdir(scene_path) if os.path.isdir(os.path.join(scene_path, d))]
     sub_dirs = [
@@ -416,86 +411,19 @@ def prepare_folders(semi_processed_path, scene_path):
 def test(args):
     test_data = SceneDataset(data_path=args.test_path)
     test_loader = DataLoader(dataset=test_data, batch_size=args.batch_size, num_workers=1, shuffle=False, drop_last=False)
-
-    # define the network
-    wnet = Wnet()#build_model(args.model_name)
-    cnet = Cnet()
-    encoder = ResNet50Encoder()
-    if torch.cuda.is_available():
-        wnet = wnet.cuda()
-        cnet = cnet.cuda()
-        encoder.cuda()
-    #load the existing models if it exists
-    if len(WARP_CKPT_PATH) != 0:
-        ckpt = torch.load(WARP_CKPT_PATH)
-        wnet.load_state_dict(ckpt['model'])
-        print('load warp model from {}!'.format(WARP_CKPT_PATH))
-    else:
-        print('No checkpoint found!')
-    if len(COMPOSE_CKPT_PATH) != 0:
-        ckpt = torch.load(COMPOSE_CKPT_PATH)
-        cnet.load_state_dict(ckpt['model'])
-        print('load composition model from {}!'.format(COMPOSE_CKPT_PATH))
-    else:
-        print('No checkpoint found!')
-    # if len(SIM_CKPT_PATH) != 0:
-    #     ckpt = torch.load(SIM_CKPT_PATH)
-    #     cross_attention_module.load_state_dict(ckpt['cross_attention_module'])
-    #     # encoder.load_state_dict(ckpt['encoder'])
-    #     print('load sim model from {}!'.format(SIM_CKPT_PATH))
-    # else:
-    #     print('No checkpoint found!')
+    stitcher = UDIS2_multi_stitching(embed_dim = args.embed_dim, 
+                                     warp_model_path = args.warp_model_path, 
+                                     comp_model_path = args.comp_model_path, 
+                                     device='cuda')
     print("##################start testing#######################")
-    root_path = args.root_path
-    scene_path = args.test_path
-    semi_processed_path = os.path.join(root_path, 'semi-processed')
-    if not os.path.exists(semi_processed_path):
-        os.makedirs(semi_processed_path, exist_ok=True)
-
+    prepare_folders()
     # 找 scene_path 底下所有資料夾（假設每個資料夾是不同場景）
-    for item in os.listdir(scene_path):
-        item_path = os.path.join(scene_path, item)
-        if os.path.isdir(item_path):
-            # 在 processed_dir 裡面建立同名子資料夾
-            processed_subdir = os.path.join(semi_processed_root, item)
-            if not os.path.exists(processed_subdir):
-                os.makedirs(processed_subdir)
-            # print(f"建立暫存資料夾：{processed_subdir}")
-            path_warp1 = os.path.join(processed_subdir, 'warp1')
-            if not os.path.exists(path_warp1):
-                os.makedirs(path_warp1)
-            path_warp2 = os.path.join(processed_subdir, 'warp2')
-            if not os.path.exists(path_warp2):
-                os.makedirs(path_warp2)
-            path_mask1 = os.path.join(processed_subdir, 'mask1')
-            if not os.path.exists(path_mask1):
-                os.makedirs(path_mask1)
-            path_mask2 = os.path.join(processed_subdir, 'mask2')
-            if not os.path.exists(path_mask2):
-                os.makedirs(path_mask2)
-            ave_fusion = os.path.join(processed_subdir, 'ave_fusion')
-            if not os.path.exists(ave_fusion):
-                os.makedirs(ave_fusion)
-            path_learned_mask1 = os.path.join(processed_subdir, 'learned_mask1')
-            if not os.path.exists(path_learned_mask1):
-                os.makedirs(path_learned_mask1)
-            path_learned_mask2 = os.path.join(processed_subdir, 'learned_mask2')
-            if not os.path.exists(path_learned_mask2):
-                os.makedirs(path_learned_mask2)
-            path_final_mask = os.path.join(processed_subdir, 'final_mask')
-            if not os.path.exists(path_final_mask):
-                os.makedirs(path_final_mask)
-
-
-    wnet.eval()
-    cnet.eval()
-    encoder = encoder.eval()
     for batch_idx, batch_value in enumerate(test_loader):
         scene_idx = batch_idx +1
-        threshold = 0.7
         batch_value = batch_value.cuda() 
         print(f"i = {batch_idx} , batach_value.shape = {batch_value.shape}")
         scene_num = 'scene' + str(scene_idx).zfill(4)
+        
         print(f"開始處理場景{scene_num}")
         process_scene(semi_processed_root, 
                     batch_value = batch_value,
@@ -506,76 +434,7 @@ def test(args):
                     scene_num = scene_num,
                     threshold = threshold)
         print(f"場景{scene_idx}處理完畢!")
-        # break
-        # 取得最相似的兩張圖片 idx1, idx2
-        # idx1, idx2 = select_best_pair(sim_scores)
-        # inpu1_tesnor = batch_value[idx1].unsqueeze(0) 
-        # inpu2_tesnor = batch_value[idx2].unsqueeze(0) 
-        # print(f"inpu1_tensor = {inpu1_tesnor.shape}, inpu2_tensor = {inpu2_tesnor.shape}")
-
-        # sim_scores = compute_similarity_matrix(batch_value,cross_attention_module,swin_encoder)  # shape: (N, N)
-          # 視情況調整
-        # pairs_to_process = []
-
-        # num_images = sim_scores.shape[0]
-        # for i in range(num_images):
-        #     for j in range(i+1, num_images):
-        #         if sim_scores[i, j] > threshold:
-        #             pairs_to_process.append((i, j))
-
-        
-
-        # if torch.cuda.is_available():
-        #     inpu1_tesnor = inpu1_tesnor.cuda()
-        #     inpu2_tesnor = inpu2_tesnor.cuda()
-
-        # with torch.no_grad():
-        #     batch_out = build_output_model(wnet, inpu1_tesnor, inpu2_tesnor)
-
-        # final_warp1 = batch_out['final_warp1']
-        # final_warp1_mask = batch_out['final_warp1_mask']
-        # final_warp2 = batch_out['final_warp2']
-        # final_warp2_mask = batch_out['final_warp2_mask']
-        # final_mesh1 = batch_out['mesh1']
-        # final_mesh2 = batch_out['mesh2']
-
-
-        # final_warp1 = ((final_warp1[0]+1)*127.5).cpu().detach().numpy().transpose(1,2,0)
-        # final_warp2 = ((final_warp2[0]+1)*127.5).cpu().detach().numpy().transpose(1,2,0)
-        # final_warp1_mask = final_warp1_mask[0].cpu().detach().numpy().transpose(1,2,0)
-        # final_warp2_mask = final_warp2_mask[0].cpu().detach().numpy().transpose(1,2,0)
-        # final_mesh1 = final_mesh1[0].cpu().detach().numpy()
-        # final_mesh2 = final_mesh2[0].cpu().detach().numpy()
-
-
-        # filename = str(i+1).zfill(6) + ".jpg"
-        # ave_fusion = final_warp1 * (final_warp1/ (final_warp1+final_warp2+1e-6)) + final_warp2 * (final_warp2/ (final_warp1+final_warp2+1e-6))
-        # cv2.imwrite(os.path.join(path_warp1, filename), final_warp1)
-        # cv2.imwrite(os.path.join(path_warp2, filename), final_warp2)
-        # cv2.imwrite(os.path.join(path_mask1, filename), final_warp1_mask * 255)
-        # cv2.imwrite(os.path.join(path_mask2, filename), final_warp2_mask * 255)
-        # cv2.imwrite(os.path.join(path_ave_fusion, filename), ave_fusion)
-
-        # path = path_warp1 + str(i+1).zfill(6) + ".jpg"
-        # cv2.imwrite(path, final_warp1)
-        # path = path_warp2 + str(i+1).zfill(6) + ".jpg"
-        # cv2.imwrite(path, final_warp2)
-        # path = path_mask1 + str(i+1).zfill(6) + ".jpg"
-        # cv2.imwrite(path, final_warp1_mask*255)
-        # path = path_mask2 + str(i+1).zfill(6) + ".jpg"
-        # cv2.imwrite(path, final_warp2_mask*255)
-
-        # ave_fusion = final_warp1 * (final_warp1/ (final_warp1+final_warp2+1e-6)) + final_warp2 * (final_warp2/ (final_warp1+final_warp2+1e-6))
-        # path = path_ave_fusion + str(i+1).zfill(6) + ".jpg"
-        # cv2.imwrite(path, ave_fusion)
-
-        # print('i = {}'.format( i+1))
-
         torch.cuda.empty_cache()
-
-
-
-
     print("##################end testing#######################")
 if __name__=="__main__":
 
@@ -583,10 +442,14 @@ if __name__=="__main__":
 
     parser.add_argument('--gpu', type=str, default='0')
     parser.add_argument('--batch_size', type=int, default=1)
-    # parser.add_argument('--test_path', type=str, default='/opt/data/private/nl/Data/UDIS-D/testing/')
     parser.add_argument('--root_path', type=str, default=r"D:\UDIS2")
     parser.add_argument('--test_path', type=str, default=r'D:\UDIS2\sorted_image_testing_set')  
-    # parser.add_argument('--cross_attention_dim', type=int, default=256)  
+
+    parser.add_argument('--embed_dim', type=int, default=256)  
+    parser.add_argument('--warp_model_path', type=str, default=r'D:\UDIS2\Warp\stiched_model\epoch400_model.pth')  
+    parser.add_argument('--comp_model_path', type=str, default=r'D:\UDIS2\Composition\model\epoch050_model.pth')  
+    
+
     print('<==================== Loading data ===================>\n')
 
     args = parser.parse_args()
