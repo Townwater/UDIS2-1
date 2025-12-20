@@ -4,6 +4,7 @@ import shutil
 import cv2
 import numpy as np
 import torch
+import networkx as nx
 from torch.utils.data import DataLoader
 import torch.nn.functional as F
 from Warp.Codes.dataset import SceneDataset
@@ -209,12 +210,45 @@ class UDIS2_multi_stitching:
         # 1. 初始化模型
         self.feature_encoder = ResNet50Encoder(embed_dim=embed_dim).to(self.device)
         self.warp_net = self._load_warp_model(warp_model_path)
-        self.comp_net = self._load_comp_model(comp_model_path)
+        self.compo_net = self._load_comp_model(comp_model_path)
 
         self.feature_encoder.eval() 
         self.warp_net.eval()
-        self.comp_net.eval()
+        self.compo_net.eval()
+    def stitch(self, images, semi_processed_scene_path, threshold=0.88):
+        # images_tensor: [N, 3, H, W]
+        N = images.shape[0]
+        # 1. 計算相似度矩陣
+        sim_matrix = self._calculate_sim_matrix(images)
 
+        # 2. 進行分群
+        groups = self._group_images(sim_matrix, threshold=threshold)
+        stitched_results = []
+    
+        # 3. 針對每個群組獨立拼接
+        for group_idx, nodes in enumerate(groups):
+            if len(nodes) < 2:
+                print(f"群組 {group_idx} 只有一張影像，跳過拼接。")
+                continue
+                
+            # 提取該群組的影像索引
+            group_nodes = list(nodes)
+            group_images = images[group_nodes]
+            
+            # 在群組內選出該組的 ref_idx
+            # 注意：要在該組的子相似度矩陣中選
+            sub_sim_matrix = sim_matrix[group_nodes][:, group_nodes]
+            local_ref_idx_in_group = sub_sim_matrix.sum(dim=1).argmax().item()
+            
+            print(f"處理群組 {group_idx}: 成員 {group_nodes}, 基準圖索引為 {group_nodes[local_ref_idx_in_group]}")
+            
+            # --- 呼叫原本的拼接邏輯 ---
+            # warped, masks = self._process_group(group_images, local_ref_idx_in_group)
+            # result = self.compo_net(warped, masks)
+            # stitched_results.append(result)
+            
+        return stitched_results
+        
     def _load_warp_model(self, path):
         # 這裡實例化 UDIS2 的 Warp 網路結構並載入權重
         model = Wnet().to(self.device)
@@ -228,15 +262,38 @@ class UDIS2_multi_stitching:
         model.load_state_dict(torch.load(path)['model'])
         print('load composition model from {}!'.format(path))
         return model
-def process_scene(processed_dir, batch_value, cross_attention_module, encoder, wnet, cnet, scene_num, threshold=0.7):
+    def _calculate_sim_matrix(self, images):
+        features = self.feature_encoder(images)
+        sim_matrix = F.cosine_similarity(features.unsqueeze(1), features.unsqueeze(0), dim=2)
+        return sim_matrix
+    def _group_images(self, sim_matrix, threshold):
+        """
+        sim_matrix: [N, N] 的相似度矩陣
+        threshold: 相似度閾值，低於此值視為無關聯
+        """
+        N = sim_matrix.shape[0]
+        # 建立一個無向圖
+        G = nx.Graph()
+        G.add_nodes_from(range(N))
+        
+        # 遍歷矩陣，若相似度高於閾值則建立邊
+        for i in range(N):
+            for j in range(i + 1, N):
+                if sim_matrix[i][j] > threshold:
+                    G.add_edge(i, j)
+        
+        # 找出所有連通分量 (即獨立的拼接群組)
+        # 結果會像這樣: [{0, 1, 2}, {3, 4}]
+        groups = list(nx.connected_components(G))
+        print(f"總影像數: {N}, 成功分為 {len(groups)} 個群組。")
+        return groups
+def process_scene(processed_dir, batch_value, encoder, wnet, cnet, scene_num, threshold=0.7):
     # 初始化：清空半處理資料夾
     first_round = True
     round_idx = 0
     masks = None
     while True:
         round_idx += 1
-        threshold = 0.3 + 0.1 * (round_idx - 1)
-        threshold = min(threshold, 0.95)
         path_processed = os.path.join(processed_dir, scene_num)
         print(path_processed)
         print(f"第{round_idx}輪處理! Threshold = {threshold}")
@@ -386,10 +443,7 @@ def process_scene(processed_dir, batch_value, cross_attention_module, encoder, w
         # break
     
 
-def prepare_folders():
-    root_path = args.root_path
-    scene_path = args.test_path
-    semi_processed_path = os.path.join(root_path, 'semi-processed')
+def prepare_folders(semi_processed_path, scene_path):
     os.makedirs(semi_processed_path, exist_ok=True)
     sub_scenes = [d for d in os.listdir(scene_path) if os.path.isdir(os.path.join(scene_path, d))]
     sub_dirs = [
@@ -415,16 +469,20 @@ def test(args):
                                      warp_model_path = args.warp_model_path, 
                                      comp_model_path = args.comp_model_path, 
                                      device='cuda')
+    root_path = args.root_path
+    scene_path = args.test_path
+    semi_processed_path = os.path.join(root_path, 'semi-processed')
+    prepare_folders(semi_processed_path, scene_path)
     print("##################start testing#######################")
-    prepare_folders()
     # 找 scene_path 底下所有資料夾（假設每個資料夾是不同場景）
     for batch_idx, batch_value in enumerate(test_loader):
         scene_idx = batch_idx +1
         batch_value = batch_value.cuda() 
         print(f"i = {batch_idx} , batach_value.shape = {batch_value.shape}")
         scene_num = 'scene' + str(scene_idx).zfill(4)
-        
         print(f"開始處理場景{scene_num}")
+        semi_processed_scene_path = os.path.join(semi_processed_path,scene_num)
+        stitcher.stitch()
         process_scene(semi_processed_root, 
                     batch_value = batch_value,
                     cross_attention_module = cross_attention_module,
