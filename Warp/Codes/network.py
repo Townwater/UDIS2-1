@@ -385,6 +385,329 @@ def build_output_model(net, input1_tensor, input2_tensor, mask1 = None, mask2 = 
 
 
 # define and forward
+# class Network(nn.Module):
+
+#     def __init__(self):
+#         super(Network, self).__init__()
+
+#         self.regressNet1_part1 = nn.Sequential(
+#             nn.Conv2d(2, 64, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(64, 64, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2),
+
+#             nn.Conv2d(64, 128, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(128, 128, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2),
+
+#             nn.Conv2d(128, 256, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(256, 256, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2)
+#         )
+
+#         self.regressNet1_part2 = nn.Sequential(
+#             nn.Linear(in_features=4096, out_features=4096, bias=True),
+#             nn.ReLU(inplace=True),
+
+#             nn.Linear(in_features=4096, out_features=1024, bias=True),
+#             nn.ReLU(inplace=True),
+
+#             nn.Linear(in_features=1024, out_features=8, bias=True)
+#         )
+
+
+#         self.regressNet2_part1 = nn.Sequential(
+#             nn.Conv2d(2, 64, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(64, 64, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2),
+
+#             nn.Conv2d(64, 128, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(128, 128, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2),
+
+#             nn.Conv2d(128, 256, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(256, 256, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2),
+
+#             nn.Conv2d(256, 512, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Conv2d(512, 512, kernel_size=3, padding=1, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.MaxPool2d(2, 2)
+#         )
+
+#         self.regressNet2_part2 = nn.Sequential(
+#             nn.Linear(in_features=8192, out_features=4096, bias=True),
+#             nn.ReLU(inplace=True),
+
+#             nn.Linear(in_features=4096, out_features=2048, bias=True),
+#             nn.ReLU(inplace=True),
+
+#             nn.Linear(in_features=2048, out_features=(grid_w+1)*(grid_h+1)*2, bias=True)
+
+#         )
+
+
+#         for m in self.modules():
+#             if isinstance(m, nn.Conv2d):
+#                 nn.init.kaiming_normal_(m.weight)
+#             elif isinstance(m, nn.BatchNorm2d):
+#                 m.weight.data.fill_(1)
+#                 m.bias.data.zero_()
+
+#         ssl._create_default_https_context = ssl._create_unverified_context
+#         resnet50_model = models.resnet.resnet50(pretrained=True)
+
+#         if torch.cuda.is_available():
+#             resnet50_model = resnet50_model.cuda()
+#         self.feature_extractor_stage1, self.feature_extractor_stage2 = self.get_res50_FeatureMap(resnet50_model)
+#         #-----------------------------------------
+
+#     def get_res50_FeatureMap(self, resnet50_model):
+
+#         layers_list = []
+
+#         layers_list.append(resnet50_model.conv1)
+#         layers_list.append(resnet50_model.bn1)
+#         layers_list.append(resnet50_model.relu)
+#         layers_list.append(resnet50_model.maxpool)
+#         layers_list.append(resnet50_model.layer1)
+#         layers_list.append(resnet50_model.layer2)
+
+#         feature_extractor_stage1 = nn.Sequential(*layers_list)
+
+#         feature_extractor_stage2 = nn.Sequential(resnet50_model.layer3)
+
+#         #layers_list.append(resnet50_model.layer3)
+
+#         return feature_extractor_stage1, feature_extractor_stage2
+
+#     # forward
+#     def forward(self, input1_tesnor, input2_tesnor, mask1 = None, mask2 = None):
+#         batch_size, _, img_h, img_w = input1_tesnor.size()
+
+#         feature_1_64 = self.feature_extractor_stage1(input1_tesnor)
+#         feature_1_32 = self.feature_extractor_stage2(feature_1_64)
+#         feature_2_64 = self.feature_extractor_stage1(input2_tesnor)
+#         feature_2_32 = self.feature_extractor_stage2(feature_2_64)
+        
+#         if mask1 is not None and mask2 is not None:
+#             # print(f"before interpolate mask2 = {mask2.shape}")
+#             mask_1_64 = F.interpolate(mask1, size=feature_1_64.shape[-2:], mode="nearest")
+#             mask_1_32 = F.interpolate(mask1, size=feature_1_32.shape[-2:], mode="nearest")
+#             mask_2_64 = F.interpolate(mask2, size=feature_2_64.shape[-2:], mode="nearest")
+#             mask_2_32 = F.interpolate(mask2, size=feature_2_32.shape[-2:], mode="nearest")
+#             # print(f"after interpolate mask2_64 = {mask_2_64.shape}")
+#             # print(feature_1_64.device)
+#             # print(mask_1_64.device)
+#             # feature_1_64 = feature_1_64 * mask_1_64
+#             # feature_1_32 = feature_1_32 * mask_1_32
+#             # feature_2_64 = feature_2_64 * mask_2_64
+#             # feature_2_32 = feature_2_32 * mask_2_32
+#         else:
+#             mask_1_64 = None
+#             mask_1_32 = None
+#             mask_2_64 = None
+#             mask_2_32 = None
+#         ######### stage 1
+#         # correlation_32 = self.CCL(feature_1_32, feature_2_32)
+#         correlation_32 = self.Multi_scale_CCL(feature_1_32, feature_2_32, kernel=[3,5,7], mask_1 = mask_1_32, mask_2 = mask_2_32)
+#         # print(f"correlation_32.shape = {correlation_32.shape}")
+#         # print(f"correlation_32 max = {correlation_32.max().item()}, min = {correlation_32.min().item()}")
+#         temp_1 = self.regressNet1_part1(correlation_32)
+#         temp_1 = temp_1.view(temp_1.size()[0], -1)
+#         offset_1 = self.regressNet1_part2(temp_1)
+#         H_motion_1 = offset_1.reshape(-1, 4, 2)
+#         # print(f"H_motion_1 = {H_motion_1.max().item()}, min = {H_motion_1.min().item()}")
+
+#         src_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]])
+#         if torch.cuda.is_available():
+#             src_p = src_p.cuda()
+#         src_p = src_p.unsqueeze(0).expand(batch_size, -1, -1)
+#         dst_p = src_p + H_motion_1
+#         H = torch_DLT.tensor_DLT(src_p/8, dst_p/8)
+
+#         M_tensor = torch.tensor([[img_w/8 / 2.0, 0., img_w/8 / 2.0],
+#                       [0., img_h/8 / 2.0, img_h/8 / 2.0],
+#                       [0., 0., 1.]])
+
+#         if torch.cuda.is_available():
+#             M_tensor = M_tensor.cuda()
+
+#         M_tile = M_tensor.unsqueeze(0).expand(batch_size, -1, -1)
+#         M_tensor_inv = safe_inverse(M_tensor)
+#         M_tile_inv = M_tensor_inv.unsqueeze(0).expand(batch_size, -1, -1)
+#         H_mat = torch.matmul(torch.matmul(M_tile_inv, H), M_tile)
+
+#         warp_feature_2_64 = torch_homo_transform.transformer(feature_2_64, H_mat, (int(img_h/8), int(img_w/8)))
+
+#         ######### stage 2
+#         # correlation_64 = self.CCL(feature_1_64, warp_feature_2_64)
+#         correlation_64 = self.Multi_scale_CCL(feature_1_64, warp_feature_2_64,kernel=[3,5,7], mask_1 = mask_1_64, mask_2 = mask_2_64)
+#         temp_2 = self.regressNet2_part1(correlation_64)
+#         temp_2 = temp_2.view(temp_2.size()[0], -1)
+#         offset_2 = self.regressNet2_part2(temp_2)
+
+
+#         return offset_1, offset_2
+
+
+#     def extract_patches(self, x, kernel=3, stride=1):
+#         if kernel != 1:
+#             padding = kernel // 2
+#             x = nn.ZeroPad2d(padding)(x)
+#         x = x.permute(0, 2, 3, 1)
+#         all_patches = x.unfold(1, kernel, stride).unfold(2, kernel, stride)
+#         return all_patches
+
+
+#     def CCL(self, feature_1, feature_2):
+#         bs, c, h, w = feature_1.size()
+
+#         norm_feature_1 = F.normalize(feature_1, p=2, dim=1)
+#         norm_feature_2 = F.normalize(feature_2, p=2, dim=1)
+#         # print(f"norm_feature_2.size() = {norm_feature_2.size()}")
+
+#         patches = self.extract_patches(norm_feature_2)
+#         if torch.cuda.is_available():
+#             patches = patches.cuda()
+
+#         matching_filters  = patches.reshape((patches.size()[0], -1, patches.size()[3], patches.size()[4], patches.size()[5]))
+
+#         match_vol = []
+#         for i in range(bs):
+#             single_match = F.conv2d(norm_feature_1[i].unsqueeze(0), matching_filters[i], padding=1)
+#             # print(f"single_match.shape = {single_match.shape}")
+#             match_vol.append(single_match)
+#         # print(f"pre-cat match_vol.shape = {match_vol.size()}")
+#         match_vol = torch.cat(match_vol, 0)
+#         # print(f"post-cat match_vol.shape = {match_vol.size()}")
+#         # print(f"match_vol.size() = {match_vol .size()}")
+
+#         # scale softmax
+#         softmax_scale = 10
+#         match_vol = F.softmax(match_vol*softmax_scale,1)
+
+#         channel = match_vol.size()[1]
+
+#         h_one = torch.linspace(0, h-1, h)
+#         one1w = torch.ones(1, w)
+#         if torch.cuda.is_available():
+#             h_one = h_one.cuda()
+#             one1w = one1w.cuda()
+#         h_one = torch.matmul(h_one.unsqueeze(1), one1w)
+#         h_one = h_one.unsqueeze(0).unsqueeze(0).expand(bs, channel, -1, -1)
+
+#         w_one = torch.linspace(0, w-1, w)
+#         oneh1 = torch.ones(h, 1)
+#         if torch.cuda.is_available():
+#             w_one = w_one.cuda()
+#             oneh1 = oneh1.cuda()
+#         w_one = torch.matmul(oneh1, w_one.unsqueeze(0))
+#         w_one = w_one.unsqueeze(0).unsqueeze(0).expand(bs, channel, -1, -1)
+
+#         c_one = torch.linspace(0, channel-1, channel)
+#         if torch.cuda.is_available():
+#             c_one = c_one.cuda()
+#         c_one = c_one.unsqueeze(0).unsqueeze(2).unsqueeze(3).expand(bs, -1, h, w)
+
+#         flow_h = match_vol*(c_one//w - h_one)
+#         flow_h = torch.sum(flow_h, dim=1, keepdim=True)
+#         flow_w = match_vol*(c_one%w - w_one)
+#         flow_w = torch.sum(flow_w, dim=1, keepdim=True)
+
+#         feature_flow = torch.cat([flow_w, flow_h], 1)
+#         #print(flow.size())
+
+#         return feature_flow
+#     def Multi_scale_CCL(self, feature_1, feature_2, kernel, mask_1 = None, mask_2 = None):
+#         bs, c, h, w = feature_1.size()
+
+#         norm_feature_1 = F.normalize(feature_1, p=2, dim=1)
+#         norm_feature_2 = F.normalize(feature_2, p=2, dim=1)
+#         #print(norm_feature_2.size())
+#         scaled_patches = []
+#         for ks in kernel:
+#             patches = self.extract_patches(norm_feature_2, ks)
+#             if torch.cuda.is_available():
+#                 patches = patches.cuda()
+#             scaled_patches.append(patches)
+
+#         matching_filters = []
+#         for patches in scaled_patches:
+#             matching_filters.append(patches.reshape((patches.size()[0], -1, patches.size()[3], patches.size()[4], patches.size()[5]))) 
+
+#         match_vol = [[] for _ in kernel]
+#         for i in range(bs):
+#             for idx, (filters, ks) in enumerate(zip(matching_filters, kernel)):
+#                 padding = ks // 2
+#                 # print(f"norm_feature_1.shape = {norm_feature_1.shape}, filter.shape = {filters.shape}")
+#                 # print(f"filter max = {filters[i].max().item()}, filter min = {filters[i].min().item()}, filter mean = {filters[i].mean().item()}, filter std = {filters[i].std().item()}")
+#                 single_match = F.conv2d(norm_feature_1[i].unsqueeze(0), filters[i], padding=padding)
+#                 match_vol[idx].append(single_match)
+#                 # print(f"single_match.shape = {single_match.shape}")
+#         #print(match_vol .size())
+#         softmax_scale = 10
+#         # scale softmax
+#         feature_flow = []
+#         for mv in match_vol:
+#             mv = torch.cat(mv, 0)
+#             # print(f"mv.shape = {mv.shape}")
+#             # print("mv pre-softmax: mean {:.3f}, std {:.3f}, max {:.3f}, min {:.3f}".format(mv.mean().item(), mv.std().item(), mv.max().item(), mv.min().item()))
+#             if mask_1 is not None and mask_2 is not None:
+#                 # print(f"mask.shape = {mask_2.shape}")
+#                 mask2_exp = mask_2.expand_as(mv)  # expand 成 [bs, channel, h, w]
+#                 mv = mv.masked_fill(mask2_exp == 0, -1e-9)
+#             mv = F.softmax(mv*softmax_scale,1)
+#             # print("mv post-softmax: maxprob {:.3f}, meanmax {:.3f}".format(mv.max(dim=1)[0].mean().item(), mv.max().mean().item()))
+#             channel = mv.size(1)
+
+#             h_one = torch.linspace(0, h-1, h)
+#             one1w = torch.ones(1, w)
+#             if torch.cuda.is_available():
+#                 h_one = h_one.cuda()
+#                 one1w = one1w.cuda()
+#             h_one = torch.matmul(h_one.unsqueeze(1), one1w)#太強拉 巧妙利用unsqueeze(1)讓原本h_one.shape = (h)變成(h,1)使其可以跟one1w.shape = (1,w)相乘
+#             h_one = h_one.unsqueeze(0).unsqueeze(0).expand(bs, channel, -1, -1)#將座標擴展成與multi_match_vol的tensor一樣的格式
+
+#             w_one = torch.linspace(0, w-1, w)
+#             oneh1 = torch.ones(h, 1)
+#             if torch.cuda.is_available():
+#                 w_one = w_one.cuda()
+#                 oneh1 = oneh1.cuda()
+#             w_one = torch.matmul(oneh1, w_one.unsqueeze(0))#與上面同理 只是變成w_one.shape = (1,w) 所以可以(h,1)乘於(1,w)
+#             w_one = w_one.unsqueeze(0).unsqueeze(0).expand(bs, channel, -1, -1)
+
+#             c_one = torch.linspace(0, channel-1, channel)
+#             if torch.cuda.is_available():
+#                 c_one = c_one.cuda()
+#             c_one = c_one.unsqueeze(0).unsqueeze(2).unsqueeze(3).expand(bs, -1, h, w)
+
+#             flow_h = mv*(c_one//w - h_one)
+#             flow_h = torch.sum(flow_h, dim=1, keepdim=True)
+#             flow_w = mv*(c_one%w - w_one)
+#             flow_w = torch.sum(flow_w, dim=1, keepdim=True)
+
+#             feature_flow.append(torch.cat([flow_w, flow_h], 1)) 
+#             # print("hello")
+#         #print(flow.size())
+#         w_i = torch.tensor([0.5, 0.3, 0.2], device=feature_flow[0].device)
+#         total_flow = sum(wi * ff for wi, ff in zip(w_i, feature_flow))
+
+#         # total_flow = sum(feature_flow)
+#         return total_flow
+    
 class Network(nn.Module):
 
     def __init__(self):
@@ -494,42 +817,21 @@ class Network(nn.Module):
         return feature_extractor_stage1, feature_extractor_stage2
 
     # forward
-    def forward(self, input1_tesnor, input2_tesnor, mask1 = None, mask2 = None):
+    def forward(self, input1_tesnor, input2_tesnor):
         batch_size, _, img_h, img_w = input1_tesnor.size()
 
         feature_1_64 = self.feature_extractor_stage1(input1_tesnor)
         feature_1_32 = self.feature_extractor_stage2(feature_1_64)
         feature_2_64 = self.feature_extractor_stage1(input2_tesnor)
         feature_2_32 = self.feature_extractor_stage2(feature_2_64)
-        
-        if mask1 is not None and mask2 is not None:
-            # print(f"before interpolate mask2 = {mask2.shape}")
-            mask_1_64 = F.interpolate(mask1, size=feature_1_64.shape[-2:], mode="nearest")
-            mask_1_32 = F.interpolate(mask1, size=feature_1_32.shape[-2:], mode="nearest")
-            mask_2_64 = F.interpolate(mask2, size=feature_2_64.shape[-2:], mode="nearest")
-            mask_2_32 = F.interpolate(mask2, size=feature_2_32.shape[-2:], mode="nearest")
-            # print(f"after interpolate mask2_64 = {mask_2_64.shape}")
-            # print(feature_1_64.device)
-            # print(mask_1_64.device)
-            # feature_1_64 = feature_1_64 * mask_1_64
-            # feature_1_32 = feature_1_32 * mask_1_32
-            # feature_2_64 = feature_2_64 * mask_2_64
-            # feature_2_32 = feature_2_32 * mask_2_32
-        else:
-            mask_1_64 = None
-            mask_1_32 = None
-            mask_2_64 = None
-            mask_2_32 = None
+
         ######### stage 1
-        # correlation_32 = self.CCL(feature_1_32, feature_2_32)
-        correlation_32 = self.Multi_scale_CCL(feature_1_32, feature_2_32, kernel=[3,5,7], mask_1 = mask_1_32, mask_2 = mask_2_32)
-        # print(f"correlation_32.shape = {correlation_32.shape}")
-        # print(f"correlation_32 max = {correlation_32.max().item()}, min = {correlation_32.min().item()}")
+        correlation_32 = self.CCL(feature_1_32, feature_2_32)
         temp_1 = self.regressNet1_part1(correlation_32)
         temp_1 = temp_1.view(temp_1.size()[0], -1)
         offset_1 = self.regressNet1_part2(temp_1)
         H_motion_1 = offset_1.reshape(-1, 4, 2)
-        # print(f"H_motion_1 = {H_motion_1.max().item()}, min = {H_motion_1.min().item()}")
+
 
         src_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]])
         if torch.cuda.is_available():
@@ -546,15 +848,15 @@ class Network(nn.Module):
             M_tensor = M_tensor.cuda()
 
         M_tile = M_tensor.unsqueeze(0).expand(batch_size, -1, -1)
-        M_tensor_inv = safe_inverse(M_tensor)
+        # M_tensor_inv = torch.inverse(M_tensor)
+        M_tensor_inv = torch.inverse(M_tensor.cpu()).to(M_tensor.device)
         M_tile_inv = M_tensor_inv.unsqueeze(0).expand(batch_size, -1, -1)
         H_mat = torch.matmul(torch.matmul(M_tile_inv, H), M_tile)
 
         warp_feature_2_64 = torch_homo_transform.transformer(feature_2_64, H_mat, (int(img_h/8), int(img_w/8)))
 
         ######### stage 2
-        # correlation_64 = self.CCL(feature_1_64, warp_feature_2_64)
-        correlation_64 = self.Multi_scale_CCL(feature_1_64, warp_feature_2_64,kernel=[3,5,7], mask_1 = mask_1_64, mask_2 = mask_2_64)
+        correlation_64 = self.CCL(feature_1_64, warp_feature_2_64)
         temp_2 = self.regressNet2_part1(correlation_64)
         temp_2 = temp_2.view(temp_2.size()[0], -1)
         offset_2 = self.regressNet2_part2(temp_2)
@@ -565,8 +867,7 @@ class Network(nn.Module):
 
     def extract_patches(self, x, kernel=3, stride=1):
         if kernel != 1:
-            padding = kernel // 2
-            x = nn.ZeroPad2d(padding)(x)
+            x = nn.ZeroPad2d(1)(x)
         x = x.permute(0, 2, 3, 1)
         all_patches = x.unfold(1, kernel, stride).unfold(2, kernel, stride)
         return all_patches
@@ -577,7 +878,7 @@ class Network(nn.Module):
 
         norm_feature_1 = F.normalize(feature_1, p=2, dim=1)
         norm_feature_2 = F.normalize(feature_2, p=2, dim=1)
-        # print(f"norm_feature_2.size() = {norm_feature_2.size()}")
+        #print(norm_feature_2.size())
 
         patches = self.extract_patches(norm_feature_2)
         if torch.cuda.is_available():
@@ -588,12 +889,10 @@ class Network(nn.Module):
         match_vol = []
         for i in range(bs):
             single_match = F.conv2d(norm_feature_1[i].unsqueeze(0), matching_filters[i], padding=1)
-            # print(f"single_match.shape = {single_match.shape}")
             match_vol.append(single_match)
-        # print(f"pre-cat match_vol.shape = {match_vol.size()}")
+
         match_vol = torch.cat(match_vol, 0)
-        # print(f"post-cat match_vol.shape = {match_vol.size()}")
-        # print(f"match_vol.size() = {match_vol .size()}")
+        #print(match_vol .size())
 
         # scale softmax
         softmax_scale = 10
@@ -631,79 +930,3 @@ class Network(nn.Module):
         #print(flow.size())
 
         return feature_flow
-    def Multi_scale_CCL(self, feature_1, feature_2, kernel, mask_1 = None, mask_2 = None):
-        bs, c, h, w = feature_1.size()
-
-        norm_feature_1 = F.normalize(feature_1, p=2, dim=1)
-        norm_feature_2 = F.normalize(feature_2, p=2, dim=1)
-        #print(norm_feature_2.size())
-        scaled_patches = []
-        for ks in kernel:
-            patches = self.extract_patches(norm_feature_2, ks)
-            if torch.cuda.is_available():
-                patches = patches.cuda()
-            scaled_patches.append(patches)
-
-        matching_filters = []
-        for patches in scaled_patches:
-            matching_filters.append(patches.reshape((patches.size()[0], -1, patches.size()[3], patches.size()[4], patches.size()[5]))) 
-
-        match_vol = [[] for _ in kernel]
-        for i in range(bs):
-            for idx, (filters, ks) in enumerate(zip(matching_filters, kernel)):
-                padding = ks // 2
-                # print(f"norm_feature_1.shape = {norm_feature_1.shape}, filter.shape = {filters.shape}")
-                # print(f"filter max = {filters[i].max().item()}, filter min = {filters[i].min().item()}, filter mean = {filters[i].mean().item()}, filter std = {filters[i].std().item()}")
-                single_match = F.conv2d(norm_feature_1[i].unsqueeze(0), filters[i], padding=padding)
-                match_vol[idx].append(single_match)
-                # print(f"single_match.shape = {single_match.shape}")
-        #print(match_vol .size())
-        softmax_scale = 10
-        # scale softmax
-        feature_flow = []
-        for mv in match_vol:
-            mv = torch.cat(mv, 0)
-            # print(f"mv.shape = {mv.shape}")
-            # print("mv pre-softmax: mean {:.3f}, std {:.3f}, max {:.3f}, min {:.3f}".format(mv.mean().item(), mv.std().item(), mv.max().item(), mv.min().item()))
-            if mask_1 is not None and mask_2 is not None:
-                # print(f"mask.shape = {mask_2.shape}")
-                mask2_exp = mask_2.expand_as(mv)  # expand 成 [bs, channel, h, w]
-                mv = mv.masked_fill(mask2_exp == 0, -1e-9)
-            mv = F.softmax(mv*softmax_scale,1)
-            # print("mv post-softmax: maxprob {:.3f}, meanmax {:.3f}".format(mv.max(dim=1)[0].mean().item(), mv.max().mean().item()))
-            channel = mv.size(1)
-
-            h_one = torch.linspace(0, h-1, h)
-            one1w = torch.ones(1, w)
-            if torch.cuda.is_available():
-                h_one = h_one.cuda()
-                one1w = one1w.cuda()
-            h_one = torch.matmul(h_one.unsqueeze(1), one1w)#太強拉 巧妙利用unsqueeze(1)讓原本h_one.shape = (h)變成(h,1)使其可以跟one1w.shape = (1,w)相乘
-            h_one = h_one.unsqueeze(0).unsqueeze(0).expand(bs, channel, -1, -1)#將座標擴展成與multi_match_vol的tensor一樣的格式
-
-            w_one = torch.linspace(0, w-1, w)
-            oneh1 = torch.ones(h, 1)
-            if torch.cuda.is_available():
-                w_one = w_one.cuda()
-                oneh1 = oneh1.cuda()
-            w_one = torch.matmul(oneh1, w_one.unsqueeze(0))#與上面同理 只是變成w_one.shape = (1,w) 所以可以(h,1)乘於(1,w)
-            w_one = w_one.unsqueeze(0).unsqueeze(0).expand(bs, channel, -1, -1)
-
-            c_one = torch.linspace(0, channel-1, channel)
-            if torch.cuda.is_available():
-                c_one = c_one.cuda()
-            c_one = c_one.unsqueeze(0).unsqueeze(2).unsqueeze(3).expand(bs, -1, h, w)
-
-            flow_h = mv*(c_one//w - h_one)
-            flow_h = torch.sum(flow_h, dim=1, keepdim=True)
-            flow_w = mv*(c_one%w - w_one)
-            flow_w = torch.sum(flow_w, dim=1, keepdim=True)
-
-            feature_flow.append(torch.cat([flow_w, flow_h], 1)) 
-            # print("hello")
-        #print(flow.size())
-        w_i = torch.tensor([0.5, 0.3, 0.2], device=feature_flow[0].device)
-        total_flow = sum(wi * ff for wi, ff in zip(w_i, feature_flow))
-
-        # total_flow = sum(feature_flow)
-        return total_flow
