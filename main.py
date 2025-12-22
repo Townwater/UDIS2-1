@@ -12,46 +12,6 @@ from Warp.Codes.network import Network as Wnet, build_output_model as wout_model
 from Warp.Codes.cross_and_swin import ResNet50Encoder
 from Composition.Codes.network import Network as Cnet, build_model as cout_model
 
-def find_best_pairs_greedy(sim_matrix, threshold):
-    """
-    Greedy 選 pair，batch 固定為 1。
-    sim_matrix: Tensor of shape (1, N, N)
-    threshold: float, 相似度門檻
-    Returns:
-        pairs_tensor: Tensor of shape (num_pairs, 2)
-    """
-    sim = sim_matrix.clone()
-    B, N, _ = sim.shape
-    assert B == 1, "This version only supports batch=1"
-
-    sim = sim[0].triu(diagonal=1)  # 只取上三角避免重複
-    used = torch.zeros(N, dtype=torch.bool, device=sim.device)
-    pairs = []
-
-    while True:
-        val, idx = torch.max(sim.view(-1), dim=0)
-        max_val = val.item()
-        if max_val <= threshold:
-            break
-
-        i = idx.item() // N
-        j = idx.item() % N
-
-        if used[i] or used[j]:
-            sim[i, j] = -1e9
-            continue
-
-        pairs.append((i, j))
-        used[i] = True
-        used[j] = True
-
-        # 無效化 row/col
-        sim[i, :] = -1e9
-        sim[:, i] = -1e9
-        sim[j, :] = -1e9
-        sim[:, j] = -1e9
-
-    return pairs
 def clear_temp_dirs(processed_dir):
     temp_dirs = ['warp1', 'warp2', 'mask1', 'mask2', 'ave_fusion', 'learned_mask1', 'learned_mask2', 'final_mask']
     for d in temp_dirs:
@@ -91,77 +51,6 @@ def scaled_resize_pad(image):
     padded_image = padded_image.squeeze(0)
     return padded_image, scale
 
-def load_images_as_batch(image_dir):
-    # print(f"image_dir = {image_dir}")
-    image_paths = sorted([
-        os.path.join(image_dir, f) 
-        for f in os.listdir(image_dir) 
-        if f.lower().endswith(('.jpg', '.png'))
-    ])
-
-    if len(image_paths) == 0:
-        raise FileNotFoundError(f"No images found in {image_dir}")
-
-    images = []
-    print(image_paths)
-    for img_path in image_paths:
-        img = cv2.imread(img_path)#dtype = numpy.ndarray shape = (h,w,3)
-        if img is None:
-            raise ValueError(f"Failed to read image: {img_path}")
-        img = img.astype(np.float32)
-        img = (img / 127.5) - 1.0
-        img,_= scaled_resize_pad(img)
-        images.append(img)
-
-    batch_tensor = torch.stack(images).unsqueeze(0)  # [N, C, H, W]
-    return batch_tensor
-def load_masks_as_batch(mask_dir):
-    # print(f"mask_dir = {mask_dir}")
-    mask_paths = sorted([
-        os.path.join(mask_dir, f) 
-        for f in os.listdir(mask_dir) 
-        if f.lower().endswith(('.jpg', '.png'))
-    ])
-
-    if len(mask_paths) == 0:
-        raise FileNotFoundError(f"No masks found in {mask_dir}")
-
-    masks = []
-    # print(mask_paths)
-    for mask_path in mask_paths:
-        mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)  # 單通道
-        if mask is None:
-            raise ValueError(f"Failed to read mask: {mask_path}")
-        # mask = cv2.resize(mask, (width, height))  # resize
-        mask = mask.astype(np.float32) / 255.0    # normalize to [0,1]
-        mask, _ = scaled_resize_pad(mask)
-        masks.append(mask)
-
-    batch_tensor = torch.stack(masks)  # [N, 1, H, W]
-    return batch_tensor
-def crop_non_black_region(img, encoder, mask):
-    """
-    從只有黑區背景的拼接結果中裁出非黑色矩形區域
-    img: numpy 影像 (H, W, 3)
-    """
-
-    # 找出非黑區的座標
-    mask = np.squeeze(mask, axis=0)
-    print(f"img.shape = {img.shape}, mask.shape = {mask.shape}")
-    # mask = np.any(mask != 0, axis=-1)
-    print(mask)
-    coords = np.column_stack(np.where(mask > 0))
-    if len(coords) == 0:
-        print("⚠️ 沒有非黑區域，無法裁切。")
-        return img
-
-    y_min, x_min = coords.min(axis=0)
-    y_max, x_max = coords.max(axis=0)
-    print(f"y_min = {y_min}, x_min = {x_min}")
-    print(f"y_max = {y_max}, x_max = {x_max}")
-    cropped = img[y_min:y_max+1, x_min:x_max+1]
-    print(f"img.shape = {img.shape}")
-    return cropped
 def compute_similarity_matrix(images, encoder, mask):
     images = images.to('cuda')
     B,N,C,H,W = images.shape
@@ -217,7 +106,7 @@ class UDIS2_multi_stitching:
         self.compo_net.eval()
     def stitch(self, images, semi_processed_scene_path, threshold=0.88):
         # images_tensor: [N, 3, H, W]
-        N = images.shape[0]
+        N,_,img_h,img_w= images.shape
         # 1. 計算相似度矩陣
         sim_matrix = self._calculate_sim_matrix(images)
 
@@ -236,16 +125,43 @@ class UDIS2_multi_stitching:
             group_images = images[group_nodes]
             
             # 在群組內選出該組的 ref_idx
-            # 注意：要在該組的子相似度矩陣中選
             sub_sim_matrix = sim_matrix[group_nodes][:, group_nodes]
             local_ref_idx_in_group = sub_sim_matrix.sum(dim=1).argmax().item()
             
             print(f"處理群組 {group_idx}: 成員 {group_nodes}, 基準圖索引為 {group_nodes[local_ref_idx_in_group]}")
+            ref_img = group_images[local_ref_idx_in_group:local_ref_idx_in_group+1]
+            # 4. 獲取位移 (Estimation)
+            # 儲存所有圖片相對基準圖的頂點座標 (用於計算畫布大小)
+            # 基準圖的四個角座標是初始座標
+            all_corners = [torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]]).to(self.device)]
+            group_offsets = []
+            for i in range(len(group_images)):
+                if i == local_ref_idx_in_group:
+                    group_offsets.append(None)
+                    continue
+                
+                with torch.no_grad():
+                    # 你的 warp_net 回傳 offset_1 ([1,4,2]) 和 offset_2
+                    off1, off2 = self.warp_net(ref_img, group_images[i:i+1])
+                    group_offsets.append({'off1': off1, 'off2': off2})
+                    
+                    # 計算這張圖變形後的四個角位置
+                    src_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]]).to(self.device)
+                    dst_p = src_p + off1.squeeze(0) # 這是 Stage 1 的粗略對齊位置
+                    all_corners.append(dst_p)
+            # 5. 計算全局畫布座標 (Global Canvas) 
+            all_corners_stack = torch.stack(all_corners) # [M, 4, 2]
+            x_min = torch.min(all_corners_stack[:, :, 0]).item()
+            y_min = torch.min(all_corners_stack[:, :, 1]).item()
+            x_max = torch.max(all_corners_stack[:, :, 0]).item()
+            y_max = torch.max(all_corners_stack[:, :, 1]).item()
             
-            # --- 呼叫原本的拼接邏輯 ---
-            # warped, masks = self._process_group(group_images, local_ref_idx_in_group)
-            # result = self.compo_net(warped, masks)
-            # stitched_results.append(result)
+            # 畫布尺寸與平移量
+            out_w = int(np.ceil(x_max - x_min))
+            out_h = int(np.ceil(y_max - y_min))
+            shift_x, shift_y = -x_min, -y_min # 補償值，確保座標為正
+
+            print(f"群組 {group_idx} 畫布大小: {out_w}x{out_h}, 平移量: ({shift_x}, {shift_y})")
             
         return stitched_results
         
@@ -263,7 +179,7 @@ class UDIS2_multi_stitching:
         print('load composition model from {}!'.format(path))
         return model
     def _calculate_sim_matrix(self, images):
-        features = self.feature_encoder(images)
+        features = self.feature_encoder(images,mask = None)
         sim_matrix = F.cosine_similarity(features.unsqueeze(1), features.unsqueeze(0), dim=2)
         return sim_matrix
     def _group_images(self, sim_matrix, threshold):
@@ -287,6 +203,27 @@ class UDIS2_multi_stitching:
         groups = list(nx.connected_components(G))
         print(f"總影像數: {N}, 成功分為 {len(groups)} 個群組。")
         return groups
+    def _process_group(self, group_images, local_ref_idx):
+        # 1. 估計所有圖片相對 ref 的 off1, off2
+        motions = self._estimate_motions(group_images, local_ref_idx)
+        
+        # 2. 核心：計算能容納所有變形影像的畫布資訊
+        # canvas_info 包含 out_h, out_w 以及平移量 shift_x, shift_y
+        canvas_info = self._calculate_canvas_info(motions, group_images.shape[-2:])
+        
+        # 3. 執行對齊，生成大畫布上的 Warped Images & Masks
+        # 這裡會用到 torch_tps_transform 並加上平移量
+        warped_data = self._apply_warp_to_canvas(group_images, motions, local_ref_idx, canvas_info)
+        
+        # 4. 遞迴融合
+        # final_result 是一張帶黑邊的大圖, final_mask 是它的有效區域
+        final_result, final_mask = self._recursive_compose(warped_data, local_ref_idx)
+        
+        return final_result, final_mask
+
+
+
+
 def process_scene(processed_dir, batch_value, encoder, wnet, cnet, scene_num, threshold=0.7):
     # 初始化：清空半處理資料夾
     first_round = True
@@ -475,22 +412,22 @@ def test(args):
     prepare_folders(semi_processed_path, scene_path)
     print("##################start testing#######################")
     # 找 scene_path 底下所有資料夾（假設每個資料夾是不同場景）
-    for batch_idx, batch_value in enumerate(test_loader):
-        scene_idx = batch_idx +1
-        batch_value = batch_value.cuda() 
-        print(f"i = {batch_idx} , batach_value.shape = {batch_value.shape}")
+    for images_idx, images in enumerate(test_loader):
+        scene_idx = images_idx +1
+        images = images.squeeze(0).cuda() 
+        print(f"i = {images_idx} , batach_value.shape = {images.shape}")
         scene_num = 'scene' + str(scene_idx).zfill(4)
         print(f"開始處理場景{scene_num}")
         semi_processed_scene_path = os.path.join(semi_processed_path,scene_num)
-        stitcher.stitch()
-        process_scene(semi_processed_root, 
-                    batch_value = batch_value,
-                    cross_attention_module = cross_attention_module,
-                    encoder = encoder,
-                    wnet = wnet,
-                    cnet = cnet,
-                    scene_num = scene_num,
-                    threshold = threshold)
+        stitcher.stitch(images,semi_processed_path)
+        # process_scene(semi_processed_root, 
+        #             batch_value = batch_value,
+        #             cross_attention_module = cross_attention_module,
+        #             encoder = encoder,
+        #             wnet = wnet,
+        #             cnet = cnet,
+        #             scene_num = scene_num,
+        #             threshold = threshold)
         print(f"場景{scene_idx}處理完畢!")
         torch.cuda.empty_cache()
     print("##################end testing#######################")
