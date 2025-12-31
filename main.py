@@ -147,8 +147,9 @@ class UDIS2_multi_stitching:
                     
                     # 計算這張圖變形後的四個角位置
                     src_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]]).to(self.device)
-                    dst_p = src_p + off1.squeeze(0) # 這是 Stage 1 的粗略對齊位置
+                    dst_p = src_p + off1.squeeze(0).view(4, 2)# 這是 Stage 1 的粗略對齊位置
                     all_corners.append(dst_p)
+
             # 5. 計算全局畫布座標 (Global Canvas) 
             all_corners_stack = torch.stack(all_corners) # [M, 4, 2]
             x_min = torch.min(all_corners_stack[:, :, 0]).item()
@@ -162,7 +163,22 @@ class UDIS2_multi_stitching:
             shift_x, shift_y = -x_min, -y_min # 補償值，確保座標為正
 
             print(f"群組 {group_idx} 畫布大小: {out_w}x{out_h}, 平移量: ({shift_x}, {shift_y})")
-            
+            # 6. 執行 Warping (對齊到全局畫布)
+            # 用來存放這一組在大畫布上對齊好的影像與 Mask
+            warped_images = []
+            warped_masks = []
+
+            for i in range(len(group_images)):
+                if i == local_ref_idx_in_group:
+                    # 基準圖
+                    warp_img, warp_mask = self._apply_simple_shift(group_images[i:i+1], x_min, y_min, out_h, out_w)
+                else:
+                    # 其他圖
+                    warp_img, warp_mask = self._apply_tps_warp_with_shift(group_images[i:i+1], group_offsets[i], 
+                                                                    x_min, y_min, out_h, out_w)
+                
+                warped_images.append(res_img)
+                warped_masks.append(res_mask)
         return stitched_results
         
     def _load_warp_model(self, path):
@@ -171,7 +187,6 @@ class UDIS2_multi_stitching:
         model.load_state_dict(torch.load(path)['model'])
         print('load warp model from {}!'.format(path))
         return model 
-
     def _load_comp_model(self, path):
         # 這裡實例化 UDIS2 的 Composition 網路結構
         model = Cnet().to(self.device)
@@ -220,7 +235,79 @@ class UDIS2_multi_stitching:
         final_result, final_mask = self._recursive_compose(warped_data, local_ref_idx)
         
         return final_result, final_mask
-
+    def _apply_simple_shift(self, img, x_min, y_min, out_h, out_w):
+        """
+        img: [1, 3, H, W] (值域 -1 ~ 1)
+        x_min, y_min: 全局最小座標 (width_min, height_min)
+        out_h, out_w: 畫布尺寸
+        """
+        _, _, img_h, img_w = img.size()
+        
+        # 建立 UDIS2 特有的座標變換矩陣 (歸一化座標變換)
+        N_tensor = torch.tensor([[img_w / 2.0, 0., img_w / 2.0],
+                                [0., img_h / 2.0, img_h / 2.0],
+                                [0., 0., 1.]]).to(self.device)
+        M_tensor = torch.tensor([[out_w / 2.0, 0., out_w / 2.0],
+                                [0., out_h / 2.0, out_h / 2.0],
+                                [0., 0., 1.]]).to(self.device)
+        
+        # 平移矩陣：將 (0,0) 搬到 (-x_min, -y_min) 在大畫布的位置
+        # 注意：這裡 I_ 的第三欄是平移量
+        I_ = torch.tensor([[1., 0., x_min],
+                        [0., 1., y_min],
+                        [0., 0., 1.]]).to(self.device)
+        
+        N_tensor_inv = torch.inverse(N_tensor)
+        I_mat = torch.matmul(torch.matmul(N_tensor_inv, I_), M_tensor).unsqueeze(0)
+        
+        # 準備遮罩
+        mask = torch.ones_like(img).to(self.device)
+        
+        # 執行變換 (UDIS2 慣例：輸入 cat 遮罩，數值 +1 避免邊界黑區混淆)
+        combined = torch.cat((img + 1.0, mask), 1)
+        warped_all = torch_homo_transform.transformer(combined, I_mat, (int(out_h), int(out_w)))
+        
+        warped_img = warped_all[:, 0:3, ...] - 1.0
+        warped_mask = warped_all[:, 3:6, ...]
+        
+        return warped_img, warped_mask
+    def _apply_tps_warp_with_shift(self, img, offsets, x_min, y_min, out_h, out_w):
+        """
+        offsets: 包含 'off1' [1,4,2] 和 'off2' [1, G, G, 2] 的字典
+        """
+        batch_size, _, img_h, img_w = img.size()
+        off1 = offsets['off1'] # 已經 reshape 過的 [1, 4, 2]
+        off2 = offsets['off2'] # [1, GH, GW, 2]
+        
+        # 1. 算出原始 TPS 網格
+        src_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]]).to(self.device)
+        src_p = src_p.unsqueeze(0).expand(batch_size, -1, -1)
+        dst_p = src_p + off1 # 加上 Homography 位移
+        
+        H = torch_DLT.tensor_DLT(src_p, dst_p)
+        rigid_mesh = get_rigid_mesh(batch_size, img_h, img_w) # 你原本的輔助函數
+        ini_mesh = H2Mesh(H, rigid_mesh) # 你原本的輔助函數
+        
+        # 加上 Stage 2 的精細位移 (注意縮放倍率，你原始 code 是 512)
+        off2_scaled = torch.stack([off2[...,0]*img_w/512, off2[...,1]*img_h/512], 3)
+        mesh = ini_mesh + off2_scaled.reshape(batch_size, grid_h+1, grid_w+1, 2)
+        
+        # 2. 全局平移補償 (關鍵步驟)
+        mesh_trans = torch.stack([mesh[..., 0] - x_min, mesh[..., 1] - y_min], 3)
+        
+        # 3. 歸一化網格以供 transformer 使用
+        norm_rigid_mesh = get_norm_mesh(rigid_mesh, img_h, img_w)
+        norm_mesh = get_norm_mesh(mesh_trans, out_h, out_w)
+        
+        # 4. 執行 TPS 變換
+        mask = torch.ones_like(img).to(self.device)
+        combined = torch.cat([img + 1.0, mask], 1)
+        tps_all = torch_tps_transform.transformer(combined, norm_mesh, norm_rigid_mesh, (int(out_h), int(out_w)))
+        
+        warped_img = tps_all[:, 0:3, ...] - 1.0
+        warped_mask = tps_all[:, 3:6, ...]
+        
+        return warped_img, warped_mask
 
 
 
