@@ -859,8 +859,8 @@ class Network(nn.Module):
         correlation_64 = self.CCL(feature_1_64, warp_feature_2_64)
         temp_2 = self.regressNet2_part1(correlation_64)
         temp_2 = temp_2.view(temp_2.size()[0], -1)
-        offset_2 = self.regressNet2_part2(temp_2)
-
+        offset_2 = self.regressNet2_part2(temp_2)   
+        offset_2 = offset_2.reshape(batch_size, grid_h + 1, grid_w + 1, 2)
 
         return offset_1, offset_2
 

@@ -8,9 +8,10 @@ import networkx as nx
 from torch.utils.data import DataLoader
 import torch.nn.functional as F
 from Warp.Codes.dataset import SceneDataset
-from Warp.Codes.network import Network as Wnet, build_output_model as wout_model
+from Warp.Codes.network import Network as Wnet, get_norm_mesh, get_rigid_mesh, H2Mesh
+from Warp.Codes.utils import torch_DLT,torch_homo_transform,torch_tps_transform
 from Warp.Codes.cross_and_swin import ResNet50Encoder
-from Composition.Codes.network import Network as Cnet, build_model as cout_model
+from Composition.Codes.network import Network as Cnet
 
 def clear_temp_dirs(processed_dir):
     temp_dirs = ['warp1', 'warp2', 'mask1', 'mask2', 'ave_fusion', 'learned_mask1', 'learned_mask2', 'final_mask']
@@ -160,9 +161,8 @@ class UDIS2_multi_stitching:
             # 畫布尺寸與平移量
             out_w = int(np.ceil(x_max - x_min))
             out_h = int(np.ceil(y_max - y_min))
-            shift_x, shift_y = -x_min, -y_min # 補償值，確保座標為正
 
-            print(f"群組 {group_idx} 畫布大小: {out_w}x{out_h}, 平移量: ({shift_x}, {shift_y})")
+            print(f"群組 {group_idx} 畫布大小: {out_w}x{out_h}")
             # 6. 執行 Warping (對齊到全局畫布)
             # 用來存放這一組在大畫布上對齊好的影像與 Mask
             warped_images = []
@@ -177,8 +177,39 @@ class UDIS2_multi_stitching:
                     warp_img, warp_mask = self._apply_tps_warp_with_shift(group_images[i:i+1], group_offsets[i], 
                                                                     x_min, y_min, out_h, out_w)
                 
-                warped_images.append(res_img)
-                warped_masks.append(res_mask)
+                warped_images.append(warp_img)
+                warped_masks.append(warp_mask)
+            # 7. 影像融合 (Composition)
+            ordered_imgs = [warped_images[local_ref_idx_in_group]] + \
+                        [img for i, img in enumerate(warped_images) if i != local_ref_idx_in_group]
+            ordered_masks = [warped_masks[local_ref_idx_in_group]] + \
+                            [m for i, m in enumerate(warped_masks) if i != local_ref_idx_in_group]
+
+            # 初始畫布
+            canvas_img = ordered_imgs[0]
+            canvas_mask = ordered_masks[0]
+
+            for i in range(1, len(ordered_imgs)):
+                next_img = ordered_imgs[i]
+                next_mask = ordered_masks[i]
+                
+                with torch.no_grad():
+                    # 1. 取得模型輸出的權重 (out)
+                    out = self.compo_net(canvas_img, next_img, canvas_mask, next_mask)
+                    
+                    # 2. 套用 build_model 的遮罩邏輯
+                    m1 = canvas_mask
+                    m2 = next_mask
+                    
+                    learned_mask1 = (m1 - m1*m2) + m1*m2*out
+                    learned_mask2 = (m2 - m1*m2) + m1*m2*(1-out)
+                    
+                    # 3. 融合像素
+                    canvas_img = (canvas_img + 1.0) * learned_mask1 + (next_img + 1.0) * learned_mask2 - 1.0
+                    
+                    # 4. 更新畫布遮罩 (兩圖聯集)
+                    canvas_mask = torch.clamp(m1 + m2, 0, 1)
+        stitched_results.append(canvas_img) # 收集每一群組的結果
         return stitched_results
         
     def _load_warp_model(self, path):
@@ -253,8 +284,8 @@ class UDIS2_multi_stitching:
         
         # 平移矩陣：將 (0,0) 搬到 (-x_min, -y_min) 在大畫布的位置
         # 注意：這裡 I_ 的第三欄是平移量
-        I_ = torch.tensor([[1., 0., x_min],
-                        [0., 1., y_min],
+        I_ = torch.tensor([[1., 0., -x_min],
+                        [0., 1., -y_min],
                         [0., 0., 1.]]).to(self.device)
         
         N_tensor_inv = torch.inverse(N_tensor)
@@ -277,8 +308,13 @@ class UDIS2_multi_stitching:
         """
         batch_size, _, img_h, img_w = img.size()
         off1 = offsets['off1'] # 已經 reshape 過的 [1, 4, 2]
+        off1 = off1.view(-1, 4, 2)
+
         off2 = offsets['off2'] # [1, GH, GW, 2]
-        
+        _, gh_plus_1, gw_plus_1, _ = off2.size() # 從 off2 拿網格解析度
+        grid_h = gh_plus_1 - 1
+        grid_w = gw_plus_1 - 1
+
         # 1. 算出原始 TPS 網格
         src_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]]).to(self.device)
         src_p = src_p.unsqueeze(0).expand(batch_size, -1, -1)
@@ -507,14 +543,6 @@ def test(args):
         print(f"開始處理場景{scene_num}")
         semi_processed_scene_path = os.path.join(semi_processed_path,scene_num)
         stitcher.stitch(images,semi_processed_path)
-        # process_scene(semi_processed_root, 
-        #             batch_value = batch_value,
-        #             cross_attention_module = cross_attention_module,
-        #             encoder = encoder,
-        #             wnet = wnet,
-        #             cnet = cnet,
-        #             scene_num = scene_num,
-        #             threshold = threshold)
         print(f"場景{scene_idx}處理完畢!")
         torch.cuda.empty_cache()
     print("##################end testing#######################")
