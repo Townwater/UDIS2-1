@@ -138,7 +138,8 @@ class UDIS2_multi_stitching:
             group_offsets = []
             for i in range(len(group_images)):
                 if i == local_ref_idx_in_group:
-                    group_offsets.append(None)
+                    ref_p = torch.tensor([[0., 0.], [img_w, 0.], [0., img_h], [img_w, img_h]]).to(self.device)
+                    group_offsets.append(ref_p)
                     continue
                 
                 with torch.no_grad():
@@ -157,7 +158,7 @@ class UDIS2_multi_stitching:
             y_min = torch.min(all_corners_stack[:, :, 1]).item()
             x_max = torch.max(all_corners_stack[:, :, 0]).item()
             y_max = torch.max(all_corners_stack[:, :, 1]).item()
-            
+            print(f"DEBUG: x_min = {x_min}, y_min = {y_min}, x_max = {x_max}, y_max = {y_max}")
             # 畫布尺寸與平移量
             out_w = int(np.ceil(x_max - x_min))
             out_h = int(np.ceil(y_max - y_min))
@@ -177,8 +178,15 @@ class UDIS2_multi_stitching:
                     warp_img, warp_mask = self._apply_tps_warp_with_shift(group_images[i:i+1], group_offsets[i], 
                                                                     x_min, y_min, out_h, out_w)
                 
+                
                 warped_images.append(warp_img)
                 warped_masks.append(warp_mask)
+                np_warp_img = warp_img.squeeze(0).permute(1, 2, 0).cpu().numpy()
+                np_warp_img = cv2.cvtColor(np_warp_img, cv2.COLOR_RGB2BGR)
+                np_warp_img = (np_warp_img+1)*127.5
+                result_path = r"D:\UDIS2\test_warp"
+                save_path = os.path.join(result_path, f"result_group_{i}.jpg")
+                cv2.imwrite(save_path, np_warp_img)
             # 7. 影像融合 (Composition)
             ordered_imgs = [warped_images[local_ref_idx_in_group]] + \
                         [img for i, img in enumerate(warped_images) if i != local_ref_idx_in_group]
@@ -196,7 +204,9 @@ class UDIS2_multi_stitching:
                 with torch.no_grad():
                     # 1. 取得模型輸出的權重 (out)
                     out = self.compo_net(canvas_img, next_img, canvas_mask, next_mask)
-                    
+                    # out = self.compo_net((canvas_img + 1.0) / 2.0, 
+                    #  (next_img + 1.0) / 2.0, 
+                    #  canvas_mask, next_mask)
                     # 2. 套用 build_model 的遮罩邏輯
                     m1 = canvas_mask
                     m2 = next_mask
@@ -284,8 +294,8 @@ class UDIS2_multi_stitching:
         
         # 平移矩陣：將 (0,0) 搬到 (-x_min, -y_min) 在大畫布的位置
         # 注意：這裡 I_ 的第三欄是平移量
-        I_ = torch.tensor([[1., 0., -x_min],
-                        [0., 1., -y_min],
+        I_ = torch.tensor([[1., 0., x_min],
+                        [0., 1., y_min],
                         [0., 0., 1.]]).to(self.device)
         
         N_tensor_inv = torch.inverse(N_tensor)
@@ -343,165 +353,7 @@ class UDIS2_multi_stitching:
         warped_img = tps_all[:, 0:3, ...] - 1.0
         warped_mask = tps_all[:, 3:6, ...]
         
-        return warped_img, warped_mask
-
-
-
-def process_scene(processed_dir, batch_value, encoder, wnet, cnet, scene_num, threshold=0.7):
-    # 初始化：清空半處理資料夾
-    first_round = True
-    round_idx = 0
-    masks = None
-    while True:
-        round_idx += 1
-        path_processed = os.path.join(processed_dir, scene_num)
-        print(path_processed)
-        print(f"第{round_idx}輪處理! Threshold = {threshold}")
-        if first_round:
-            with torch.no_grad():
-                pairs = compute_similarity_matrix(batch_value, encoder, mask=None)  # shape: (N, N)
-            first_round =False
-        else:
-            batch_value = load_images_as_batch(data_path)
-            masks = load_masks_as_batch(mask_path)
-            print(f"masks.shape = {masks.shape}")
-            with torch.no_grad():
-                pairs = compute_similarity_matrix(batch_value, encoder, mask=masks )  # shape: (N, N)
-        print(f"pairs:{pairs}")
-        if pairs == None:
-            print(f"處理完畢，無更多配對")
-            break
-        # sim_scores = (sim_scores + 1.0) / 2.0  
-        # pairs = find_best_pairs_greedy(sim_scores, threshold)
-        # print(pairs)
-        clear_temp_dirs(path_processed)
-        print(f"資料夾清理完畢!")
-        batch_value = batch_value.squeeze(0)
-        for idx, (idx1, idx2) in enumerate(pairs):
-#==========================================Warp================================================================
-            if masks != None:
-                feature_mask1 = masks[idx1].unsqueeze(0)   # [1, 1, H, W]
-                feature_mask2 = masks[idx2].unsqueeze(0)   # [1, 1, H, W]    
-                if torch.cuda.is_available():
-                    feature_mask1 = feature_mask1.cuda()
-                    feature_mask2 = feature_mask2.cuda()
-            else:
-                feature_mask1 = None
-                feature_mask2 = None
-                
-            path_warp1 = os.path.join(path_processed, 'warp1')
-            path_warp2 = os.path.join(path_processed, 'warp2')
-            path_mask1 = os.path.join(path_processed, 'mask1')
-            path_mask2 = os.path.join(path_processed, 'mask2')
-            path_learned_mask1 = os.path.join(path_processed, 'learned_mask1')
-            path_learned_mask2 = os.path.join(path_processed, 'learned_mask2')
-            path_final_mask = os.path.join(path_processed, 'final_mask')
-            inpu1_tesnor = batch_value[idx1].unsqueeze(0) 
-            inpu2_tesnor = batch_value[idx2].unsqueeze(0)
-            if torch.cuda.is_available():
-                inpu1_tesnor = inpu1_tesnor.cuda()
-                inpu2_tesnor = inpu2_tesnor.cuda()
-            with torch.no_grad():
-                batch_out = wout_model(wnet, inpu1_tesnor, inpu2_tesnor, feature_mask1, feature_mask2)
-            final_warp1 = batch_out['final_warp1']
-            final_warp1_mask = batch_out['final_warp1_mask']
-            final_warp2 = batch_out['final_warp2']
-            final_warp2_mask = batch_out['final_warp2_mask']
-
-            final_warp1 = ((final_warp1[0]+1)*127.5).cpu().detach().numpy().transpose(1,2,0)
-            final_warp2 = ((final_warp2[0]+1)*127.5).cpu().detach().numpy().transpose(1,2,0)
-            final_warp1_mask = final_warp1_mask[0].cpu().detach().numpy().transpose(1,2,0)
-            final_warp2_mask = final_warp2_mask[0].cpu().detach().numpy().transpose(1,2,0)
-
-            filename = str(idx+1).zfill(6) + ".jpg"
-            # print(os.path.join(path_warp1, filename))
-            cv2.imwrite(os.path.join(path_warp1, filename), final_warp1)
-            cv2.imwrite(os.path.join(path_warp2, filename), final_warp2)
-            cv2.imwrite(os.path.join(path_mask1, filename), final_warp1_mask * 255)
-            cv2.imwrite(os.path.join(path_mask2, filename), final_warp2_mask * 255)
-#===============================================================================================================            
-#=================================================Composition===================================================
-            warp1 = cv2.imread(os.path.join(path_warp1, filename))
-            warp1 = warp1.astype(dtype=np.float32)
-            warp1 = (warp1 / 127.5) - 1.0
-            warp1 = np.transpose(warp1, [2, 0, 1])
-
-            # load image2
-            warp2 = cv2.imread(os.path.join(path_warp2, filename))
-            warp2 = warp2.astype(dtype=np.float32)
-            warp2 = (warp2 / 127.5) - 1.0
-            warp2 = np.transpose(warp2, [2, 0, 1])
-
-            # load mask1
-            mask1 = cv2.imread(os.path.join(path_mask1, filename))
-            mask1 = mask1.astype(dtype=np.float32)
-            mask1 = np.expand_dims(mask1[:,:,0], 2) / 255
-            mask1 = np.transpose(mask1, [2, 0, 1])
-
-            # load mask2
-            mask2 = cv2.imread(os.path.join(path_mask2, filename))
-            mask2 = mask2.astype(dtype=np.float32)
-            mask2 = np.expand_dims(mask2[:,:,0], 2) / 255
-            mask2 = np.transpose(mask2, [2, 0, 1])
-
-            # convert to tensor
-            warp1_tensor = torch.tensor(warp1).unsqueeze(0)
-            warp2_tensor = torch.tensor(warp2).unsqueeze(0)
-            mask1_tensor = torch.tensor(mask1).unsqueeze(0)
-            mask2_tensor = torch.tensor(mask2).unsqueeze(0)
-
-            if torch.cuda.is_available():
-                warp1_tensor = warp1_tensor.cuda()
-                warp2_tensor = warp2_tensor.cuda()
-                mask1_tensor = mask1_tensor.cuda()
-                mask2_tensor = mask2_tensor.cuda()
-                
-            with torch.no_grad():
-                batch_out = cout_model(cnet, warp1_tensor, warp2_tensor, mask1_tensor, mask2_tensor)
-
-            stitched_image = batch_out['stitched_image']
-            learned_mask1 = batch_out['learned_mask1']
-            learned_mask2 = batch_out['learned_mask2']
-
-            stitched_image = ((stitched_image[0]+1)*127.5).cpu().detach().numpy().transpose(1,2,0)
-            learned_mask1 = (learned_mask1[0]*255).cpu().detach().numpy()
-            learned_mask2 = (learned_mask2[0]*255).cpu().detach().numpy()    
-
-            mask1_bool = learned_mask1 > 0
-            mask2_bool = learned_mask2 > 0
-            
-            geo_mask = (~mask1_bool) & (~mask2_bool)
-            gray = stitched_image.mean(axis=2)
-            content_mask = gray < 3
-
-            final_mask = (geo_mask | content_mask).astype(np.float32)*255
-            # final_mask = geo_mask.astype(np.float32)*255
-
-            # final_mask = np.logical_and(learned_mask1 == 0, learned_mask2 == 0).astype(np.float32)*255
-            final_mask = 255-final_mask
-            # stitched_image = crop_non_black_region(stitched_image,final_mask)
-
-            learned_mask1 = learned_mask1.transpose(1,2,0)
-            learned_mask2 = learned_mask2.transpose(1,2,0)
-            final_mask = final_mask.transpose(1,2,0)
-
-            path = str(idx+1).zfill(6) + ".jpg"
-            ave_path = os.path.join(path_processed, 'ave_fusion')
-            ave_path = os.path.join(ave_path, path)
-            path_learned_mask1 = os.path.join(path_learned_mask1, path)
-            path_learned_mask2 = os.path.join(path_learned_mask2, path)
-            path_final_mask = os.path.join(path_final_mask, path)
-            print(f"composition_save_path : {ave_path}")
-            cv2.imwrite(ave_path, stitched_image)
-            cv2.imwrite(path_learned_mask1, learned_mask1)
-            cv2.imwrite(path_learned_mask2, learned_mask2)
-            cv2.imwrite(path_final_mask, final_mask)
-        
-        data_path = os.path.join(path_processed, 'ave_fusion')
-        mask_path = os.path.join(path_processed, 'final_mask')
-        torch.cuda.empty_cache()
-        # break
-    
+        return warped_img, warped_mask    
 
 def prepare_folders(semi_processed_path, scene_path):
     os.makedirs(semi_processed_path, exist_ok=True)
@@ -542,9 +394,24 @@ def test(args):
         scene_num = 'scene' + str(scene_idx).zfill(4)
         print(f"開始處理場景{scene_num}")
         semi_processed_scene_path = os.path.join(semi_processed_path,scene_num)
-        stitcher.stitch(images,semi_processed_path)
+        result_path = os.path.join(semi_processed_scene_path,'ave_fusion')
+        stitched_results = stitcher.stitch(images,semi_processed_path)
         print(f"場景{scene_idx}處理完畢!")
+        for idx, res_tensor in enumerate(stitched_results):
+            # 數值還原
+            res_img = (res_tensor.detach() + 1.0) / 2.0
+            res_img = torch.clamp(res_img, 0, 1)
+            res_img = res_img.squeeze(0).permute(1, 2, 0).cpu().numpy()
+            res_img = (res_img * 255).astype(np.uint8)
+            
+            # 轉回 BGR 格式供 OpenCV 儲存
+            res_img_bgr = cv2.cvtColor(res_img, cv2.COLOR_RGB2BGR)
+            
+            save_path = os.path.join(result_path, f"result_group_{idx}.jpg")
+            cv2.imwrite(save_path, res_img_bgr)
+            print(f"群組 {idx} 拼接結果已儲存至: {save_path}")
         torch.cuda.empty_cache()
+        # break
     print("##################end testing#######################")
 if __name__=="__main__":
 
