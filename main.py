@@ -181,10 +181,15 @@ class UDIS2_multi_stitching:
                 
                 warped_images.append(warp_img)
                 warped_masks.append(warp_mask)
-                np_warp_img = warp_img.squeeze(0).permute(1, 2, 0).cpu().numpy()
-                np_warp_img = cv2.cvtColor(np_warp_img, cv2.COLOR_RGB2BGR)
-                np_warp_img = (np_warp_img+1)*127.5
+                # 1. 轉回 [0, 255] 空間 (此時還是 RGB)
+                np_warp_img = (warp_img.squeeze(0).permute(1, 2, 0).cpu().numpy() + 1.0) * 127.5
+
+                # 2. 強制截斷溢位並轉為整數 (這能保證顏色精確度)
+                np_warp_img = np.clip(np_warp_img, 0, 255).astype(np.uint8)
+
+                # 4. 存檔
                 result_path = r"D:\UDIS2\test_warp"
+                os.makedirs(result_path, exist_ok=True) # 確保資料夾存在
                 save_path = os.path.join(result_path, f"result_group_{i}.jpg")
                 cv2.imwrite(save_path, np_warp_img)
             # 7. 影像融合 (Composition)
@@ -278,39 +283,31 @@ class UDIS2_multi_stitching:
         return final_result, final_mask
     def _apply_simple_shift(self, img, x_min, y_min, out_h, out_w):
         """
-        img: [1, 3, H, W] (值域 -1 ~ 1)
-        x_min, y_min: 全局最小座標 (width_min, height_min)
-        out_h, out_w: 畫布尺寸
+        完全不使用 transformer，保證基準圖顏色 100% 正確
         """
-        _, _, img_h, img_w = img.size()
+        print(f"DEBUG: Input img range: [{img.min().item():.4f}, {img.max().item():.4f}]")
+        batch, channels, img_h, img_w = img.size()
+        device = img.device
         
-        # 建立 UDIS2 特有的座標變換矩陣 (歸一化座標變換)
-        N_tensor = torch.tensor([[img_w / 2.0, 0., img_w / 2.0],
-                                [0., img_h / 2.0, img_h / 2.0],
-                                [0., 0., 1.]]).to(self.device)
-        M_tensor = torch.tensor([[out_w / 2.0, 0., out_w / 2.0],
-                                [0., out_h / 2.0, out_h / 2.0],
-                                [0., 0., 1.]]).to(self.device)
+        # 1. 建立一個純黑的大畫布 (-1.0 代表黑)
+        warped_img = torch.full((batch, 3, int(out_h), int(out_w)), -1.0, device=device)
+        warped_mask = torch.zeros((batch, 3, int(out_h), int(out_w)), device=device)
         
-        # 平移矩陣：將 (0,0) 搬到 (-x_min, -y_min) 在大畫布的位置
-        # 注意：這裡 I_ 的第三欄是平移量
-        I_ = torch.tensor([[1., 0., x_min],
-                        [0., 1., y_min],
-                        [0., 0., 1.]]).to(self.device)
+        # 2. 計算基準圖在畫布上的整數起始座標
+        # 因為 x_min, y_min 是負值，所以 -x_min 是正的偏移量
+        start_x = int(round(-x_min))
+        start_y = int(round(-y_min))
         
-        N_tensor_inv = torch.inverse(N_tensor)
-        I_mat = torch.matmul(torch.matmul(N_tensor_inv, I_), M_tensor).unsqueeze(0)
+        # 3. 直接「貼」上去 (這是無損操作)
+        # 確保不要越界
+        end_x = min(start_x + img_w, int(out_w))
+        end_y = min(start_y + img_h, int(out_h))
+        src_w = end_x - start_x
+        src_h = end_y - start_y
         
-        # 準備遮罩
-        mask = torch.ones_like(img).to(self.device)
-        
-        # 執行變換 (UDIS2 慣例：輸入 cat 遮罩，數值 +1 避免邊界黑區混淆)
-        combined = torch.cat((img + 1.0, mask), 1)
-        warped_all = torch_homo_transform.transformer(combined, I_mat, (int(out_h), int(out_w)))
-        
-        warped_img = warped_all[:, 0:3, ...] - 1.0
-        warped_mask = warped_all[:, 3:6, ...]
-        
+        warped_img[:, :, start_y:end_y, start_x:end_x] = img[:, :, :src_h, :src_w]
+        warped_mask[:, :, start_y:end_y, start_x:end_x] = 1.0 # 遮罩設為 1
+    
         return warped_img, warped_mask
     def _apply_tps_warp_with_shift(self, img, offsets, x_min, y_min, out_h, out_w):
         """
@@ -404,11 +401,9 @@ def test(args):
             res_img = res_img.squeeze(0).permute(1, 2, 0).cpu().numpy()
             res_img = (res_img * 255).astype(np.uint8)
             
-            # 轉回 BGR 格式供 OpenCV 儲存
-            res_img_bgr = cv2.cvtColor(res_img, cv2.COLOR_RGB2BGR)
             
             save_path = os.path.join(result_path, f"result_group_{idx}.jpg")
-            cv2.imwrite(save_path, res_img_bgr)
+            cv2.imwrite(save_path, res_img)
             print(f"群組 {idx} 拼接結果已儲存至: {save_path}")
         torch.cuda.empty_cache()
         # break
